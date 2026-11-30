@@ -208,7 +208,10 @@
     },
     "save": "Save",
     "reset": "Restore defaults",
-    "close": "Close"
+    "close": "Close",
+    "hideDockIconWhenMinimized": {
+      "label": "Hide Dock icon when minimized"
+    }
   },
   "language": {
     "label": "Language",

@@ -6,7 +6,10 @@ use crate::{
     },
     search_activity,
     sort::{SortEntry, SortStatePayload, sort_entries},
-    window_controls::{activate_main_window_impl, hide_main_window_impl, toggle_main_window_impl},
+    window_controls::{
+        activate_main_window_impl, apply_activation_policy, hide_main_window_impl,
+        toggle_main_window_impl,
+    },
 };
 use anyhow::{Result, anyhow};
 use base64::{Engine as _, engine::general_purpose};
@@ -29,7 +32,7 @@ use std::{
     process::Command,
     time::{Duration, Instant},
 };
-use tauri::{ActivationPolicy, AppHandle, State};
+use tauri::{AppHandle, State};
 use tracing::{debug, error, info, warn};
 
 #[derive(Debug, Clone)]
@@ -659,21 +662,25 @@ pub async fn set_tray_activation_policy(app: AppHandle, enabled: bool, silent: O
     let app_handle = app.clone();
     let should_activate = !silent.unwrap_or(false);
     if let Err(e) = app.run_on_main_thread(move || {
-        // 始终使用 Regular：Accessory（无 Dock 图标）的 app 不参与
-        // app switching，`NSApp.activate` 也不会把它变成前台 app，导致
-        // `Cmd+W` 这类系统菜单命令仍然发给上一个前台 app（关掉的是身后
-        // 窗口）。托盘图标本身仍由 `enabled` 控制，与激活策略解耦。
+        // 托盘图标由 `enabled` 控制，与激活策略解耦；策略本身统一交给
+        // `apply_activation_policy`，它会结合「最小化时隐藏 Dock 图标」开关
+        // 与窗口当前可见性算出 Regular / Accessory。
         let _ = enabled;
-        let policy = ActivationPolicy::Regular;
-        if let Err(e) = app_handle.set_activation_policy(policy) {
-            error!("Failed to set activation policy: {e:?}");
-        }
+        let window_hidden = crate::window_controls::is_window_hidden();
+        apply_activation_policy(&app_handle, window_hidden);
         if should_activate {
             activate_main_window_impl(&app_handle);
         }
     }) {
         error!("Failed to dispatch activation policy update: {e:?}");
     }
+}
+
+/// 同步「最小化时隐藏 Dock 图标」偏好。
+#[tauri::command]
+pub async fn set_hide_dock_icon_when_minimized(app: AppHandle, enabled: bool) {
+    // 与 window_controls 内的同名函数区分：这里只是命令入口。
+    crate::window_controls::set_hide_dock_icon_when_minimized(&app, enabled);
 }
 
 #[tauri::command]
@@ -685,6 +692,38 @@ pub async fn copy_files_to_clipboard(paths: Vec<String>) {
     if let Err(err) = copy_files_to_clipboard_impl(paths) {
         error!("Failed to copy files to clipboard: {err:?}");
     }
+}
+
+/// 只把路径文本写入剪贴板（不附带 file URL），用于「复制路径」。
+///
+/// 与 `copy_files_to_clipboard` 的区别：后者同时写入 `NSURL` 与字符串，
+/// 粘贴目标优先采用 file URL，于是 Cmd+C 表现为「复制文件」；这里刻意只写
+/// `NSPasteboardTypeString`，粘贴到任何文本框得到的都是路径本身。
+/// 多选用换行分隔，与 Finder 的「复制为路径名」保持一致。
+#[tauri::command]
+pub async fn copy_paths_to_clipboard(paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+
+    if let Err(err) = copy_paths_to_clipboard_impl(paths) {
+        error!("Failed to copy paths to clipboard: {err:?}");
+    }
+}
+
+fn copy_paths_to_clipboard_impl(paths: Vec<String>) -> Result<()> {
+    autoreleasepool(|_| unsafe {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+
+        let joined = paths.join("\n");
+        let ns_text = NSString::from_str(&joined);
+        if pasteboard.setString_forType(&ns_text, NSPasteboardTypeString) {
+            Ok(())
+        } else {
+            Err(anyhow!("NSPasteboard.setString_forType failed"))
+        }
+    })
 }
 
 fn copy_files_to_clipboard_impl(paths: Vec<String>) -> Result<()> {

@@ -207,7 +207,10 @@
     },
     "save": "保存",
     "reset": "恢复默认设置",
-    "close": "关闭"
+    "close": "关闭",
+    "hideDockIconWhenMinimized": {
+      "label": "最小化时隐藏 Dock 图标"
+    }
   },
   "language": {
     "label": "语言",
