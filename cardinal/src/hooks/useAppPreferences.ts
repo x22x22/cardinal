@@ -15,6 +15,11 @@ import {
   getStoredLaunchMinimizedToTray,
   persistLaunchMinimizedToTray,
 } from '../launchMinimizedToTrayPreference';
+import {
+  DEFAULT_HIDE_DOCK_ICON_WHEN_MINIMIZED,
+  getStoredHideDockIconWhenMinimized,
+  persistHideDockIconWhenMinimized,
+} from '../hideDockIconWhenMinimizedPreference';
 import { getStoredTrayIconEnabled, persistTrayIconEnabled } from '../trayIconPreference';
 import { setWatchConfig } from '../utils/watchConfig';
 import { setWindowActivationShortcut } from '../utils/globalShortcuts';
@@ -52,6 +57,8 @@ type UseAppPreferencesResult = {
   setTrayIconEnabled: (enabled: boolean) => void;
   launchMinimizedToTray: boolean;
   setLaunchMinimizedToTray: (enabled: boolean) => void;
+  hideDockIconWhenMinimized: boolean;
+  setHideDockIconWhenMinimized: (enabled: boolean) => void;
   autostartEnabled: boolean;
   setAutostartEnabled: (enabled: boolean) => void;
   windowActivationShortcut: string;
@@ -94,6 +101,9 @@ export function useAppPreferences({
   const [launchMinimizedToTray, setLaunchMinimizedToTray] = useState<boolean>(() =>
     getStoredLaunchMinimizedToTray(),
   );
+  const [hideDockIconWhenMinimized, setHideDockIconWhenMinimizedState] = useState<boolean>(() =>
+    getStoredHideDockIconWhenMinimized(),
+  );
   const [windowActivationShortcut, setWindowActivationShortcutState] = useState<string>(() =>
     getStoredWindowActivationShortcut(),
   );
@@ -107,6 +117,15 @@ export function useAppPreferences({
     persistLaunchMinimizedToTray(launchMinimizedToTray);
     void setTrayEnabled(trayIconEnabled || launchMinimizedToTray);
   }, [launchMinimizedToTray, trayIconEnabled]);
+
+  useEffect(() => {
+    persistHideDockIconWhenMinimized(hideDockIconWhenMinimized);
+    void invoke('set_hide_dock_icon_when_minimized', {
+      enabled: hideDockIconWhenMinimized,
+    }).catch((error) => {
+      console.error('Failed to update dock icon preference', error);
+    });
+  }, [hideDockIconWhenMinimized]);
 
   useEffect(() => {
     persistAutostartEnabled(autostartEnabled);
@@ -233,6 +252,7 @@ export function useAppPreferences({
   const handleResetPreferences = useCallback(() => {
     setTrayIconEnabled(false);
     setLaunchMinimizedToTray(true);
+    setHideDockIconWhenMinimizedState(DEFAULT_HIDE_DOCK_ICON_WHEN_MINIMIZED);
     setAutostartEnabledState(DEFAULT_AUTOSTART_ENABLED);
     void handleWindowActivationShortcutChange('').catch((error) => {
       console.error('Failed to reset window activation shortcut', error);
@@ -254,6 +274,8 @@ export function useAppPreferences({
     setTrayIconEnabled,
     launchMinimizedToTray,
     setLaunchMinimizedToTray,
+    hideDockIconWhenMinimized,
+    setHideDockIconWhenMinimized: setHideDockIconWhenMinimizedState,
     autostartEnabled,
     setAutostartEnabled: setAutostartEnabledState,
     windowActivationShortcut,

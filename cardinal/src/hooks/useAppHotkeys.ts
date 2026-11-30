@@ -85,9 +85,16 @@ export function useAppHotkeys({
 
     if (key === 'c' && selectedPaths.length > 0) {
       event.preventDefault();
-      void invoke('copy_files_to_clipboard', { paths: selectedPaths }).catch((error) => {
-        console.error('Failed to copy files to clipboard', error);
-      });
+      // Cmd+Shift+C 只复制路径文本；Cmd+C 保持复制文件本身。
+      if (event.shiftKey) {
+        void invoke('copy_paths_to_clipboard', { paths: selectedPaths }).catch((error) => {
+          console.error('Failed to copy paths to clipboard', error);
+        });
+      } else {
+        void invoke('copy_files_to_clipboard', { paths: selectedPaths }).catch((error) => {
+          console.error('Failed to copy files to clipboard', error);
+        });
+      }
       return true;
     }
 

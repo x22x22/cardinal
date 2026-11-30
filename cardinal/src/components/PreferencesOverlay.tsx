@@ -22,6 +22,8 @@ type PreferencesOverlayProps = {
   onTrayIconEnabledChange: (enabled: boolean) => void;
   launchMinimizedToTray: boolean;
   onLaunchMinimizedToTrayChange: (enabled: boolean) => void;
+  hideDockIconWhenMinimized: boolean;
+  onHideDockIconWhenMinimizedChange: (enabled: boolean) => void;
   autostartEnabled: boolean;
   onAutostartEnabledChange: (enabled: boolean) => void;
   windowActivationShortcut: string;
@@ -49,6 +51,8 @@ export function PreferencesOverlay({
   onTrayIconEnabledChange,
   launchMinimizedToTray,
   onLaunchMinimizedToTrayChange,
+  hideDockIconWhenMinimized,
+  onHideDockIconWhenMinimizedChange,
   autostartEnabled,
   onAutostartEnabledChange,
   windowActivationShortcut,
@@ -420,6 +424,21 @@ export function PreferencesOverlay({
                   checked={launchMinimizedToTray}
                   onChange={(event) => onLaunchMinimizedToTrayChange(event.target.checked)}
                   aria-label={t('preferences.launchMinimizedToTray.label')}
+                />
+                <span className="preferences-switch__track" aria-hidden="true" />
+              </label>
+            </div>
+          </div>
+          <div className="preferences-row">
+            <p className="preferences-label">{t('preferences.hideDockIconWhenMinimized.label')}</p>
+            <div className="preferences-control">
+              <label className="preferences-switch">
+                <input
+                  className="preferences-switch__input"
+                  type="checkbox"
+                  checked={hideDockIconWhenMinimized}
+                  onChange={(event) => onHideDockIconWhenMinimizedChange(event.target.checked)}
+                  aria-label={t('preferences.hideDockIconWhenMinimized.label')}
                 />
                 <span className="preferences-switch__track" aria-hidden="true" />
               </label>

@@ -8,6 +8,11 @@ import {
   persistLaunchMinimizedToTray,
 } from '../../launchMinimizedToTrayPreference';
 import {
+  DEFAULT_HIDE_DOCK_ICON_WHEN_MINIMIZED,
+  getStoredHideDockIconWhenMinimized,
+  persistHideDockIconWhenMinimized,
+} from '../../hideDockIconWhenMinimizedPreference';
+import {
   getStoredAutostartEnabled,
   persistAutostartEnabled,
   setAutostartEnabled,
@@ -56,6 +61,12 @@ vi.mock('../../autostartPreference', () => ({
 vi.mock('../../launchMinimizedToTrayPreference', () => ({
   getStoredLaunchMinimizedToTray: vi.fn(),
   persistLaunchMinimizedToTray: vi.fn(),
+}));
+
+vi.mock('../../hideDockIconWhenMinimizedPreference', () => ({
+  DEFAULT_HIDE_DOCK_ICON_WHEN_MINIMIZED: false,
+  getStoredHideDockIconWhenMinimized: vi.fn(),
+  persistHideDockIconWhenMinimized: vi.fn(),
 }));
 
 vi.mock('../../tray', () => ({
@@ -109,6 +120,8 @@ const mockedGetStoredTrayIconEnabled = vi.mocked(getStoredTrayIconEnabled);
 const mockedPersistTrayIconEnabled = vi.mocked(persistTrayIconEnabled);
 const mockedGetStoredLaunchMinimizedToTray = vi.mocked(getStoredLaunchMinimizedToTray);
 const mockedPersistLaunchMinimizedToTray = vi.mocked(persistLaunchMinimizedToTray);
+const mockedGetStoredHideDockIconWhenMinimized = vi.mocked(getStoredHideDockIconWhenMinimized);
+const mockedPersistHideDockIconWhenMinimized = vi.mocked(persistHideDockIconWhenMinimized);
 const mockedSetTrayEnabled = vi.mocked(setTrayEnabled);
 const mockedPersistThemePreference = vi.mocked(persistThemePreference);
 const mockedApplyThemePreference = vi.mocked(applyThemePreference);
@@ -141,6 +154,7 @@ describe('useAppPreferences', () => {
     });
     mockedGetStoredTrayIconEnabled.mockReturnValue(true);
     mockedGetStoredLaunchMinimizedToTray.mockReturnValue(false);
+    mockedGetStoredHideDockIconWhenMinimized.mockReturnValue(false);
     mockedGetStoredAutostartEnabled.mockReturnValue(true);
     mockedSetAutostartEnabled.mockResolvedValue(undefined);
     mockedSetTrayEnabled.mockResolvedValue(true);
@@ -150,6 +164,36 @@ describe('useAppPreferences', () => {
     mockedGetBrowserLanguage.mockReturnValue('fr-FR');
     mockedGetStoredWindowActivationShortcut.mockReturnValue('');
     mockedGetStoredResultOpenShortcut.mockReturnValue('Command+O');
+  });
+
+  it('syncs the hide-dock-icon preference to the backend when toggled', async () => {
+    const { result } = renderHook(() =>
+      useAppPreferences({
+        fullDiskAccessStatus: 'denied',
+        isCheckingFullDiskAccess: false,
+        refreshSearchResults,
+        i18n: { changeLanguage },
+      }),
+    );
+
+    expect(result.current.hideDockIconWhenMinimized).toBe(false);
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith('set_hide_dock_icon_when_minimized', {
+        enabled: false,
+      });
+    });
+
+    act(() => {
+      result.current.setHideDockIconWhenMinimized(true);
+    });
+
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith('set_hide_dock_icon_when_minimized', {
+        enabled: true,
+      });
+    });
+    expect(mockedPersistHideDockIconWhenMinimized).toHaveBeenCalledWith(true);
+    expect(result.current.hideDockIconWhenMinimized).toBe(true);
   });
 
   it('updates window activation shortcut preference', async () => {
@@ -274,6 +318,9 @@ describe('useAppPreferences', () => {
       expect(mockedSetAutostartEnabled).toHaveBeenCalledWith(true);
     });
     expect(mockedPersistAutostartEnabled).toHaveBeenCalledWith(true);
+    expect(mockedPersistHideDockIconWhenMinimized).toHaveBeenCalledWith(
+      DEFAULT_HIDE_DOCK_ICON_WHEN_MINIMIZED,
+    );
     expect(result.current.autostartEnabled).toBe(true);
 
     mockedSetAutostartEnabled.mockClear();

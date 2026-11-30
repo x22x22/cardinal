@@ -18,9 +18,11 @@ use cardinal_sdk::EventWatcher;
 use commands::{
     normalize_watch_roots,
     NodeInfoRequest, SearchJob, SearchState, WatchConfigUpdate, activate_main_window,
-    close_quicklook, copy_files_to_clipboard, get_app_status, get_nodes_info, get_sorted_view,
+    close_quicklook, copy_files_to_clipboard, copy_paths_to_clipboard, get_app_status,
+    get_nodes_info, get_sorted_view,
     hide_main_window, normalize_watch_config, open_in_finder, open_path, search,
-    set_tray_activation_policy, set_watch_config, start_logic, toggle_main_window,
+    set_hide_dock_icon_when_minimized, set_tray_activation_policy, set_watch_config,
+    start_logic, toggle_main_window,
     toggle_quicklook, trigger_rescan, update_icon_viewport, update_quicklook,
 };
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
@@ -150,6 +152,8 @@ pub fn run() -> Result<()> {
             toggle_main_window,
             set_tray_activation_policy,
             copy_files_to_clipboard,
+            copy_paths_to_clipboard,
+            set_hide_dock_icon_when_minimized,
         ])
         .on_page_load(|_webview, payload| {
             info!(

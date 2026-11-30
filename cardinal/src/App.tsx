@@ -344,6 +344,8 @@ function App() {
     setTrayIconEnabled,
     launchMinimizedToTray,
     setLaunchMinimizedToTray,
+    hideDockIconWhenMinimized,
+    setHideDockIconWhenMinimized,
     autostartEnabled,
     setAutostartEnabled,
     windowActivationShortcut,
@@ -689,6 +691,8 @@ function App() {
         onTrayIconEnabledChange={setTrayIconEnabled}
         launchMinimizedToTray={launchMinimizedToTray}
         onLaunchMinimizedToTrayChange={setLaunchMinimizedToTray}
+        hideDockIconWhenMinimized={hideDockIconWhenMinimized}
+        onHideDockIconWhenMinimizedChange={setHideDockIconWhenMinimized}
         autostartEnabled={autostartEnabled}
         onAutostartEnabledChange={setAutostartEnabled}
         windowActivationShortcut={windowActivationShortcut}

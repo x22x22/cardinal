@@ -114,6 +114,30 @@ describe('useAppHotkeys', () => {
     });
   });
 
+  it('copies only the path text on Command+Shift+C', () => {
+    renderHotkeys();
+
+    const pathCopyEvent = new KeyboardEvent('keydown', {
+      key: 'c',
+      metaKey: true,
+      shiftKey: true,
+      cancelable: true,
+    });
+
+    act(() => {
+      window.dispatchEvent(pathCopyEvent);
+    });
+
+    expect(mockedInvoke).toHaveBeenCalledWith('copy_paths_to_clipboard', {
+      paths: ['/tmp/a', '/tmp/b'],
+    });
+    // 关键：Shift 组合不应再触发「复制文件」。
+    expect(mockedInvoke).not.toHaveBeenCalledWith('copy_files_to_clipboard', {
+      paths: ['/tmp/a', '/tmp/b'],
+    });
+    expect(pathCopyEvent.defaultPrevented).toBe(true);
+  });
+
   it('does not override native copy shortcuts inside editable fields', () => {
     renderHotkeys();
 

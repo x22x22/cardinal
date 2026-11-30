@@ -28,6 +28,8 @@ const baseProps = {
   onTrayIconEnabledChange: vi.fn(),
   launchMinimizedToTray: true,
   onLaunchMinimizedToTrayChange: vi.fn(),
+  hideDockIconWhenMinimized: false,
+  onHideDockIconWhenMinimizedChange: vi.fn(),
   autostartEnabled: true,
   onAutostartEnabledChange: vi.fn(),
   windowActivationShortcut: '',
