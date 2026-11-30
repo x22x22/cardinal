@@ -177,6 +177,9 @@
     "trayIcon": {
       "label": "Show tray icon"
     },
+    "autostart": {
+      "label": "Launch at login"
+    },
     "launchMinimizedToTray": {
       "label": "Minimize to tray on startup"
     },

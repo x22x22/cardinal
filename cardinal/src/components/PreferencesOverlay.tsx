@@ -22,6 +22,8 @@ type PreferencesOverlayProps = {
   onTrayIconEnabledChange: (enabled: boolean) => void;
   launchMinimizedToTray: boolean;
   onLaunchMinimizedToTrayChange: (enabled: boolean) => void;
+  autostartEnabled: boolean;
+  onAutostartEnabledChange: (enabled: boolean) => void;
   windowActivationShortcut: string;
   defaultWindowActivationShortcut: string;
   onWindowActivationShortcutChange: (shortcut: string) => Promise<void>;
@@ -47,6 +49,8 @@ export function PreferencesOverlay({
   onTrayIconEnabledChange,
   launchMinimizedToTray,
   onLaunchMinimizedToTrayChange,
+  autostartEnabled,
+  onAutostartEnabledChange,
   windowActivationShortcut,
   defaultWindowActivationShortcut,
   onWindowActivationShortcutChange,
@@ -416,6 +420,21 @@ export function PreferencesOverlay({
                   checked={launchMinimizedToTray}
                   onChange={(event) => onLaunchMinimizedToTrayChange(event.target.checked)}
                   aria-label={t('preferences.launchMinimizedToTray.label')}
+                />
+                <span className="preferences-switch__track" aria-hidden="true" />
+              </label>
+            </div>
+          </div>
+          <div className="preferences-row">
+            <p className="preferences-label">{t('preferences.autostart.label')}</p>
+            <div className="preferences-control">
+              <label className="preferences-switch">
+                <input
+                  className="preferences-switch__input"
+                  type="checkbox"
+                  checked={autostartEnabled}
+                  onChange={(event) => onAutostartEnabledChange(event.target.checked)}
+                  aria-label={t('preferences.autostart.label')}
                 />
                 <span className="preferences-switch__track" aria-hidden="true" />
               </label>

@@ -7,6 +7,11 @@ import {
   getStoredLaunchMinimizedToTray,
   persistLaunchMinimizedToTray,
 } from '../../launchMinimizedToTrayPreference';
+import {
+  getStoredAutostartEnabled,
+  persistAutostartEnabled,
+  setAutostartEnabled,
+} from '../../autostartPreference';
 import { getStoredTrayIconEnabled, persistTrayIconEnabled } from '../../trayIconPreference';
 import { setWatchConfig } from '../../utils/watchConfig';
 import { setWindowActivationShortcut } from '../../utils/globalShortcuts';
@@ -39,6 +44,13 @@ vi.mock('../useIgnorePaths', () => ({
 vi.mock('../../trayIconPreference', () => ({
   getStoredTrayIconEnabled: vi.fn(),
   persistTrayIconEnabled: vi.fn(),
+}));
+
+vi.mock('../../autostartPreference', () => ({
+  DEFAULT_AUTOSTART_ENABLED: true,
+  getStoredAutostartEnabled: vi.fn(),
+  persistAutostartEnabled: vi.fn(),
+  setAutostartEnabled: vi.fn(),
 }));
 
 vi.mock('../../launchMinimizedToTrayPreference', () => ({
@@ -90,6 +102,9 @@ vi.mock('../../i18n/config', () => ({
 const mockedInvoke = vi.mocked(invoke);
 const mockedUseWatchRoots = vi.mocked(useWatchRoots);
 const mockedUseIgnorePaths = vi.mocked(useIgnorePaths);
+const mockedGetStoredAutostartEnabled = vi.mocked(getStoredAutostartEnabled);
+const mockedPersistAutostartEnabled = vi.mocked(persistAutostartEnabled);
+const mockedSetAutostartEnabled = vi.mocked(setAutostartEnabled);
 const mockedGetStoredTrayIconEnabled = vi.mocked(getStoredTrayIconEnabled);
 const mockedPersistTrayIconEnabled = vi.mocked(persistTrayIconEnabled);
 const mockedGetStoredLaunchMinimizedToTray = vi.mocked(getStoredLaunchMinimizedToTray);
@@ -126,6 +141,8 @@ describe('useAppPreferences', () => {
     });
     mockedGetStoredTrayIconEnabled.mockReturnValue(true);
     mockedGetStoredLaunchMinimizedToTray.mockReturnValue(false);
+    mockedGetStoredAutostartEnabled.mockReturnValue(true);
+    mockedSetAutostartEnabled.mockResolvedValue(undefined);
     mockedSetTrayEnabled.mockResolvedValue(true);
     mockedSetWatchConfig.mockResolvedValue(undefined);
     mockedSetWindowActivationShortcut.mockResolvedValue(undefined);
@@ -241,6 +258,36 @@ describe('useAppPreferences', () => {
       expect(mockedInvoke).toHaveBeenCalledWith('activate_main_window');
     });
     expect(mockedInvoke).not.toHaveBeenCalledWith('hide_main_window');
+  });
+
+  it('defaults autostart on and updates the system setting when changed', async () => {
+    const { result } = renderHook(() =>
+      useAppPreferences({
+        fullDiskAccessStatus: 'denied',
+        isCheckingFullDiskAccess: false,
+        refreshSearchResults,
+        i18n: { changeLanguage },
+      }),
+    );
+
+    await waitFor(() => {
+      expect(mockedSetAutostartEnabled).toHaveBeenCalledWith(true);
+    });
+    expect(mockedPersistAutostartEnabled).toHaveBeenCalledWith(true);
+    expect(result.current.autostartEnabled).toBe(true);
+
+    mockedSetAutostartEnabled.mockClear();
+    mockedPersistAutostartEnabled.mockClear();
+
+    act(() => {
+      result.current.setAutostartEnabled(false);
+    });
+
+    await waitFor(() => {
+      expect(mockedSetAutostartEnabled).toHaveBeenCalledWith(false);
+    });
+    expect(mockedPersistAutostartEnabled).toHaveBeenCalledWith(false);
+    expect(result.current.autostartEnabled).toBe(false);
   });
 
   it('updates watch config and refreshes search when preferences change', async () => {
@@ -517,6 +564,10 @@ describe('useAppPreferences', () => {
     });
     expect(mockedPersistTrayIconEnabled).toHaveBeenCalledWith(false);
     expect(mockedPersistLaunchMinimizedToTray).toHaveBeenCalledWith(true);
+    await waitFor(() => {
+      expect(mockedSetAutostartEnabled).toHaveBeenCalledWith(true);
+    });
+    expect(mockedPersistAutostartEnabled).toHaveBeenCalledWith(true);
     await waitFor(() => {
       expect(mockedSetWindowActivationShortcut).toHaveBeenCalledWith('');
     });

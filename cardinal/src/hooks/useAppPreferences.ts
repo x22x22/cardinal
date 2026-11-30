@@ -2,6 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { i18n as I18nInstance } from 'i18next';
 import { OPEN_PREFERENCES_EVENT } from '../constants/appEvents';
+import {
+  DEFAULT_AUTOSTART_ENABLED,
+  getStoredAutostartEnabled,
+  persistAutostartEnabled,
+  setAutostartEnabled as applyAutostartEnabled,
+} from '../autostartPreference';
 import { getBrowserLanguage } from '../i18n/config';
 import { applyThemePreference, persistThemePreference } from '../theme';
 import { setTrayEnabled, updateTrayOpenAccelerator } from '../tray';
@@ -46,6 +52,8 @@ type UseAppPreferencesResult = {
   setTrayIconEnabled: (enabled: boolean) => void;
   launchMinimizedToTray: boolean;
   setLaunchMinimizedToTray: (enabled: boolean) => void;
+  autostartEnabled: boolean;
+  setAutostartEnabled: (enabled: boolean) => void;
   windowActivationShortcut: string;
   defaultWindowActivationShortcut: string;
   handleWindowActivationShortcutChange: (shortcut: string) => Promise<void>;
@@ -80,6 +88,9 @@ export function useAppPreferences({
   const startupMinimizeHandledRef = useRef(false);
   const [isPreferencesOpen, setIsPreferencesOpen] = useState(false);
   const [trayIconEnabled, setTrayIconEnabled] = useState<boolean>(() => getStoredTrayIconEnabled());
+  const [autostartEnabled, setAutostartEnabledState] = useState<boolean>(() =>
+    getStoredAutostartEnabled(),
+  );
   const [launchMinimizedToTray, setLaunchMinimizedToTray] = useState<boolean>(() =>
     getStoredLaunchMinimizedToTray(),
   );
@@ -96,6 +107,13 @@ export function useAppPreferences({
     persistLaunchMinimizedToTray(launchMinimizedToTray);
     void setTrayEnabled(trayIconEnabled || launchMinimizedToTray);
   }, [launchMinimizedToTray, trayIconEnabled]);
+
+  useEffect(() => {
+    persistAutostartEnabled(autostartEnabled);
+    void applyAutostartEnabled(autostartEnabled).catch((error) => {
+      console.error('Failed to update autostart preference', error);
+    });
+  }, [autostartEnabled]);
 
   useEffect(() => {
     if (startupMinimizeHandledRef.current) {
@@ -215,6 +233,7 @@ export function useAppPreferences({
   const handleResetPreferences = useCallback(() => {
     setTrayIconEnabled(false);
     setLaunchMinimizedToTray(true);
+    setAutostartEnabledState(DEFAULT_AUTOSTART_ENABLED);
     void handleWindowActivationShortcutChange('').catch((error) => {
       console.error('Failed to reset window activation shortcut', error);
     });
@@ -235,6 +254,8 @@ export function useAppPreferences({
     setTrayIconEnabled,
     launchMinimizedToTray,
     setLaunchMinimizedToTray,
+    autostartEnabled,
+    setAutostartEnabled: setAutostartEnabledState,
     windowActivationShortcut,
     defaultWindowActivationShortcut: '',
     handleWindowActivationShortcutChange,
