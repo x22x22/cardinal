@@ -176,6 +176,9 @@
     "trayIcon": {
       "label": "显示托盘图标"
     },
+    "autostart": {
+      "label": "开机自启动"
+    },
     "launchMinimizedToTray": {
       "label": "启动后最小化到托盘"
     },
