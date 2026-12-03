@@ -23,7 +23,7 @@ import type { FSEventsPanelHandle } from './components/FSEventsPanel';
 import { useTranslation } from 'react-i18next';
 import { useFullDiskAccessPermission } from './hooks/useFullDiskAccessPermission';
 import type { DisplayState } from './components/StateDisplay';
-import { openResultPath } from './utils/openResultPath';
+import { activateResultPath } from './utils/openResultPath';
 import { useStableEvent } from './hooks/useStableEvent';
 import { useAppHotkeys } from './hooks/useAppHotkeys';
 import { useAppPreferences } from './hooks/useAppPreferences';
@@ -463,7 +463,7 @@ function App() {
           highlightTerms={highlightTerms}
           onContextMenu={handleRowContextMenu}
           onSelect={handleRowSelect}
-          onOpen={openResultPath}
+          onOpen={activateResultPath}
         />
       );
     },

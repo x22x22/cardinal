@@ -6,7 +6,7 @@ import {
   subscribeQuickLookKeydown,
   type QuickLookKeydownPayload,
 } from '../runtime/tauriEventRuntime';
-import { openResultPath } from '../utils/openResultPath';
+import { activateResultPath } from '../utils/openResultPath';
 import { useStableEvent } from './useStableEvent';
 import { isResultOpenShortcutEvent } from '../resultOpenShortcutPreference';
 
@@ -53,7 +53,7 @@ export function useAppHotkeys({
 
   const openSelectedPaths = useStableEvent(() => {
     selectedPaths.forEach((path) => {
-      openResultPath(path);
+      activateResultPath(path);
     });
   });
 

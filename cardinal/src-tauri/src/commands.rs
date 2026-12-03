@@ -617,6 +617,25 @@ pub async fn open_path(path: String) {
     }
 }
 
+/// 激活一个结果：目录在 Finder 中显示，文件直接打开。
+///
+/// 与 `open_path` 的区别只针对目录：`open <dir>` 会「进入」那个目录，
+/// 而搜索结果里选中一个目录时更自然的语义是「去 Finder 里看看它」。
+/// 这里用一次 `metadata` 判断而不是依赖索引里的类型，保证索引未就绪或
+/// 路径已变化时也能得到正确结果；stat 失败时按文件处理，退回原有行为。
+#[tauri::command]
+pub async fn open_or_reveal_path(path: String) {
+    let is_dir = std::fs::metadata(&path).is_ok_and(|m| m.is_dir());
+
+    let mut command = Command::new("open");
+    if is_dir {
+        command.arg("-R");
+    }
+    if let Err(e) = command.arg(&path).spawn() {
+        error!(is_dir, "Failed to open or reveal path: {e}");
+    }
+}
+
 #[tauri::command]
 pub async fn start_logic(
     watch_root: String,
@@ -759,6 +778,23 @@ fn copy_files_to_clipboard_impl(paths: Vec<String>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 目录要走 `-R`（Finder 显示），文件走普通 open。
+    /// 这里只验证判据函数，不真的去打开 Finder。
+    #[test]
+    fn detects_directories_for_reveal() {
+        let dir = std::env::temp_dir();
+        assert!(std::fs::metadata(&dir).is_ok_and(|m| m.is_dir()));
+
+        let file = dir.join("cardinal-open-or-reveal-test.tmp");
+        std::fs::write(&file, b"x").expect("write temp file");
+        assert!(!std::fs::metadata(&file).is_ok_and(|m| m.is_dir()));
+        let _ = std::fs::remove_file(&file);
+
+        // 不存在的路径不能让命令 panic，按文件处理退回原行为。
+        let missing = dir.join("cardinal-definitely-missing-xyz");
+        assert!(!std::fs::metadata(&missing).is_ok_and(|m| m.is_dir()));
+    }
 
     #[test]
     fn normalize_rejects_empty_input() {

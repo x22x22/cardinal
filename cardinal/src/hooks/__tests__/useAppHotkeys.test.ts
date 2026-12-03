@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { subscribeQuickLookKeydown } from '../../runtime/tauriEventRuntime';
-import { openResultPath } from '../../utils/openResultPath';
+import { activateResultPath } from '../../utils/openResultPath';
 import { useAppHotkeys } from '../useAppHotkeys';
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -14,12 +14,12 @@ vi.mock('../../runtime/tauriEventRuntime', () => ({
 }));
 
 vi.mock('../../utils/openResultPath', () => ({
-  openResultPath: vi.fn(),
+  activateResultPath: vi.fn(),
 }));
 
 const mockedSubscribeQuickLookKeydown = vi.mocked(subscribeQuickLookKeydown);
 const mockedInvoke = vi.mocked(invoke);
-const mockedOpenResultPath = vi.mocked(openResultPath);
+const mockedActivateResultPath = vi.mocked(activateResultPath);
 
 type HookProps = {
   activeTab: 'files' | 'events';
@@ -87,8 +87,8 @@ describe('useAppHotkeys', () => {
     act(() => {
       window.dispatchEvent(openEvent);
     });
-    expect(mockedOpenResultPath).toHaveBeenCalledWith('/tmp/a');
-    expect(mockedOpenResultPath).toHaveBeenCalledWith('/tmp/b');
+    expect(mockedActivateResultPath).toHaveBeenCalledWith('/tmp/a');
+    expect(mockedActivateResultPath).toHaveBeenCalledWith('/tmp/b');
 
     const revealEvent = new KeyboardEvent('keydown', {
       key: 'r',
@@ -282,7 +282,7 @@ describe('useAppHotkeys', () => {
     });
 
     expect(enterEvent.defaultPrevented).toBe(true);
-    expect(mockedOpenResultPath).toHaveBeenCalledWith('/tmp/a');
-    expect(mockedOpenResultPath).toHaveBeenCalledWith('/tmp/b');
+    expect(mockedActivateResultPath).toHaveBeenCalledWith('/tmp/a');
+    expect(mockedActivateResultPath).toHaveBeenCalledWith('/tmp/b');
   });
 });
