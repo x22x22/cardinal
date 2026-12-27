@@ -8,19 +8,19 @@
 //! 代价是搜索要跨库合并，并且需要一层全局索引 [`GlobalIndex`] 来区分
 //! 「第几个根的哪个 slab」。合并顺序即监控列表顺序，高优先级根的结果在前。
 
-use std::{
-    collections::hash_map::DefaultHasher,
-    hash::{Hash, Hasher},
-    path::{Path, PathBuf},
-};
-
+use crate::mounts::{MountRecord, RootVolumeRecord, mount_state_path, write_mount_state};
 use anyhow::Result;
 use cardinal_sdk::FsEvent;
 use search_cache::{
     HandleFSEError, SearchCache, SearchOptions, SearchOutcome, SearchResultNode, SlabIndex,
 };
 use search_cancel::CancellationToken;
-use tracing::{info, warn};
+use std::{
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+    path::{Path, PathBuf},
+};
+use tracing::{error, info, warn};
 
 /// 跨索引定位：`cache_id` 指向 [`MultiCache::slots`] 的下标。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -98,17 +98,59 @@ impl MultiOutcome {
             highlights: Vec::new(),
         }
     }
-
 }
 
 /// 多根索引容器。
 pub struct MultiCache {
     slots: Vec<CacheSlot>,
+    /// 已经同步进索引的嵌套挂载卷；随缓存一起落盘到挂载状态文件。
+    known_mounts: Vec<MountRecord>,
+    /// 已经同步进索引的监控根所在卷身份。
+    known_roots: Vec<RootVolumeRecord>,
+}
+
+/// 供挂载卷发现与监听流构建使用的根快照。
+#[derive(Debug, Clone)]
+pub struct SlotSnapshot {
+    pub root: PathBuf,
+    pub ignore_paths: Box<[PathBuf]>,
+    pub last_event_id: u64,
 }
 
 impl MultiCache {
     pub fn new(slots: Vec<CacheSlot>) -> Self {
-        Self { slots }
+        Self {
+            slots,
+            known_mounts: Vec::new(),
+            known_roots: Vec::new(),
+        }
+    }
+
+    pub fn known_mounts(&self) -> &[MountRecord] {
+        &self.known_mounts
+    }
+
+    pub fn set_known_mounts(&mut self, mounts: Vec<MountRecord>) {
+        self.known_mounts = mounts;
+    }
+
+    pub fn known_roots(&self) -> &[RootVolumeRecord] {
+        &self.known_roots
+    }
+
+    pub fn set_known_roots(&mut self, roots: Vec<RootVolumeRecord>) {
+        self.known_roots = roots;
+    }
+
+    pub fn slot_snapshots(&mut self) -> Vec<SlotSnapshot> {
+        self.slots
+            .iter_mut()
+            .map(|slot| SlotSnapshot {
+                root: slot.root.clone(),
+                ignore_paths: slot.cache.ignore_paths(),
+                last_event_id: slot.cache.last_event_id(),
+            })
+            .collect()
     }
 
     /// 所有根的节点总数。
@@ -148,6 +190,13 @@ impl MultiCache {
             .sum()
     }
 
+    #[cfg(test)]
+    pub fn contains_path(&self, path: &Path) -> bool {
+        self.slots
+            .iter()
+            .any(|slot| slot.cache.node_index_for_path(path).is_some())
+    }
+
     /// 按监控列表顺序依次搜索，合并结果。
     ///
     /// 注意：这里**不做**跨根的全局重排序。单个根内部的排序已经是相关性顺序，
@@ -171,11 +220,7 @@ impl MultiCache {
                     nodes: Some(nodes),
                     highlights: slot_highlights,
                 }) => {
-                    merged.extend(
-                        nodes
-                            .into_iter()
-                            .map(|slab| GlobalIndex { cache_id, slab }),
-                    );
+                    merged.extend(nodes.into_iter().map(|slab| GlobalIndex { cache_id, slab }));
                     highlights.extend(slot_highlights);
                 }
                 // 任意一个根取消，整体即取消。
@@ -195,10 +240,7 @@ impl MultiCache {
         let mut expanded = Vec::with_capacity(indexes.len());
         for index in indexes {
             let Some(slot) = self.slots.get_mut(index.cache_id as usize) else {
-                warn!(
-                    cache_id = index.cache_id,
-                    "全局索引指向不存在的根，已跳过"
-                );
+                warn!(cache_id = index.cache_id, "全局索引指向不存在的根，已跳过");
                 continue;
             };
             expanded.extend(
@@ -214,8 +256,7 @@ impl MultiCache {
     /// 未命中任何根的事件直接丢弃——这既省 CPU，也避免把「监控范围外」的
     /// 路径写进索引。
     pub fn handle_fs_events(&mut self, events: Vec<FsEvent>) -> Result<(), HandleFSEError> {
-        let mut buckets: Vec<Vec<FsEvent>> =
-            (0..self.slots.len()).map(|_| Vec::new()).collect();
+        let mut buckets: Vec<Vec<FsEvent>> = (0..self.slots.len()).map(|_| Vec::new()).collect();
         let mut dropped = 0usize;
 
         for event in events {
@@ -254,6 +295,22 @@ impl MultiCache {
             .map(|(id, _)| id)
     }
 
+    /// 完整重扫某个路径（不做增量条目预算裁剪），用于挂载/卸载卷。
+    pub fn rescan_path(&mut self, path: &Path) {
+        let Some(id) = self.slot_for_path(path) else {
+            return;
+        };
+        self.slots[id].cache.rescan_path_full(path);
+    }
+
+    /// 某个路径所属根的 FSEvents 水位；新监听流从这里续传。
+    pub fn last_event_id_for_path(&mut self, path: &Path) -> u64 {
+        match self.slot_for_path(path) {
+            Some(id) => self.slots[id].cache.last_event_id(),
+            None => self.last_event_id(),
+        }
+    }
+
     /// 全量重扫：每个根各扫一次。
     pub fn rescan(&mut self) {
         for slot in self.slots.iter_mut() {
@@ -281,7 +338,11 @@ impl MultiCache {
     pub fn flush_snapshot_to_file(&mut self, db_path: &Path) -> Result<()> {
         if self.slots.len() == 1 {
             let slot = &mut self.slots[0];
-            return slot.cache.flush_snapshot_to_file(db_path);
+            let result = slot.cache.flush_snapshot_to_file(db_path);
+            if result.is_ok() {
+                self.write_mount_state_after_flush(db_path);
+            }
+            return result;
         }
 
         let dir = db_path.parent().unwrap_or(db_path);
@@ -305,7 +366,19 @@ impl MultiCache {
             std::fs::rename(&temp_path, &final_path)?;
             info!(path = %final_path.display(), "多根索引已落盘");
         }
+        self.write_mount_state_after_flush(db_path);
         Ok(())
+    }
+
+    fn write_mount_state_after_flush(&self, db_path: &Path) {
+        let path = mount_state_path(db_path);
+        if let Err(error) = write_mount_state(&path, &self.known_mounts, &self.known_roots) {
+            error!(
+                error = %error,
+                path = %path.display(),
+                "写入挂载卷状态失败（下次启动将重扫挂载卷）"
+            );
+        }
     }
 }
 

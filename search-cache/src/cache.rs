@@ -486,6 +486,29 @@ impl SearchCache {
     // - If path is not under the watch root, None is returned.
     // - Procedure contains metadata fetching, if metadata fetching failed, None is returned.
     fn scan_path_recursive(&mut self, path: &Path) -> Option<SlabIndex> {
+        self.scan_path_recursive_with_budget(path, Some(INCREMENTAL_NODE_BUDGET), true)
+    }
+
+    /// 完整重扫某个路径（不限制条目预算）。
+    ///
+    /// 挂载/卸载 APFS 卷时卷内所有文件都是“新”的，但不会逐个产生文件事件；
+    /// 这时必须把挂载点整棵子树完整扫完，不能套用增量事件的 4096 条目预算，
+    /// 否则卷里排在预算之外的内容永远进不了索引。
+    pub fn rescan_path_full(&mut self, path: &Path) -> bool {
+        if path == self.file_nodes.path() {
+            self.rescan();
+            return true;
+        }
+        self.scan_path_recursive_with_budget(path, None, false)
+            .is_some()
+    }
+
+    fn scan_path_recursive_with_budget(
+        &mut self,
+        path: &Path,
+        budget: Option<usize>,
+        serial: bool,
+    ) -> Option<SlabIndex> {
         // Ensure path is under the watch root
         if path.symlink_metadata().err().map(|e| e.kind()) == Some(ErrorKind::NotFound) {
             self.remove_node_path(path);
@@ -508,14 +531,16 @@ impl SearchCache {
             self.remove_node(old_node);
         }
         // For incremental data, we need metadata.
-        // 增量扫描一律串行 + 带条目预算：大目录（node_modules 等）递归时
+        // 增量扫描默认串行 + 带条目预算：大目录（node_modules 等）递归时
         // `par_bridge` 会同时占满所有核心，这正是「后台运行时 CPU 突增」的来源；
         // 预算则防止单条路径吃掉几十万次 stat。
-        let walk_data = WalkData::new(path, self.file_nodes.ignore_paths(), true, || {
+        // 挂载/卸载卷的完整重扫例外：不设预算，并允许并行加速。
+        let need_metadata = budget.is_some();
+        let walk_data = WalkData::new(path, self.file_nodes.ignore_paths(), need_metadata, || {
             self.stop.load(Ordering::Relaxed)
         })
-        .with_serial(true)
-        .with_node_budget(Some(INCREMENTAL_NODE_BUDGET));
+        .with_serial(serial)
+        .with_node_budget(budget);
         let started = Instant::now();
         let walked = walk_it_without_root_chain(&walk_data);
         let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -526,13 +551,17 @@ impl SearchCache {
                 path = %path.display(),
                 elapsed_ms,
                 entries,
-                budget = INCREMENTAL_NODE_BUDGET,
+                budget = ?budget,
                 exhausted,
                 "单条路径增量扫描较慢"
             );
         }
         walked.map(|node| {
-            let node = self.create_node_slab_update_name_index_and_name_pool(Some(parent), &node);
+            let node = self.create_node_slab_update_name_index_and_name_pool(
+                Some(parent),
+                &node,
+                !need_metadata,
+            );
             // Push the newly created node to the parent's children
             self.file_nodes[parent].add_children(node);
             node
@@ -747,8 +776,21 @@ impl SearchCache {
 
     pub fn handle_fs_events(&mut self, events: Vec<FsEvent>) -> Result<(), HandleFSEError> {
         let max_event_id = events.iter().map(|e| e.id).max();
+        // 挂载/卸载卷必须走完整重扫：卷内已有文件不会产生文件事件，
+        // 且 4096 条目增量预算会把大卷截断。
+        let is_mount_event = |event: &FsEvent| {
+            event.flag.contains(EventFlag::Mount) || event.flag.contains(EventFlag::Unmount)
+        };
+        let mut mount_paths: Vec<PathBuf> = events
+            .iter()
+            .filter(|event| is_mount_event(event))
+            .map(|event| event.path.clone())
+            .collect();
         // If rescan needed, early exit.
         if events.iter().any(|event| {
+            if is_mount_event(event) {
+                return false;
+            }
             if event.flag.contains(EventFlag::HistoryDone) {
                 info!("History processing done: {:?}", event);
             }
@@ -773,7 +815,9 @@ impl SearchCache {
         // 之后就只能递归整棵目录树了。有了这份清单才能做下方 P1 的精化。
         let precise_paths: Vec<PathBuf> = events
             .iter()
-            .filter(|event| matches!(event.flag.scan_type(), ScanType::SingleNode))
+            .filter(|event| {
+                !is_mount_event(event) && matches!(event.flag.scan_type(), ScanType::SingleNode)
+            })
             .map(|event| event.path.clone())
             .collect();
         let paths = scan_paths(events);
@@ -802,6 +846,12 @@ impl SearchCache {
             if folder.is_some() {
                 debug!("Node changed: {folder:?}");
             }
+        }
+        mount_paths.sort();
+        mount_paths.dedup();
+        for mount_path in &mount_paths {
+            info!(path = %mount_path.display(), "挂载/卸载事件触发完整重扫");
+            self.rescan_path_full(mount_path);
         }
         if total_paths > 0 {
             let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -887,6 +937,9 @@ fn scan_paths(events: Vec<FsEvent>) -> Vec<PathBuf> {
     let mut candidates: Vec<(PathBuf, usize)> = events
         .into_iter()
         .filter(|event| {
+            if event.flag.contains(EventFlag::Mount) || event.flag.contains(EventFlag::Unmount) {
+                return false;
+            }
             // Sometimes there are ridiculous events assuming dir as file, so we always scan them as folder
             matches!(
                 event.flag.scan_type(),
@@ -1024,9 +1077,14 @@ impl SearchCache {
         &mut self,
         parent: Option<SlabIndex>,
         node: &Node,
+        missing_metadata_is_unfetched: bool,
     ) -> SlabIndex {
         let metadata = match node.metadata {
             Some(metadata) => SlabNodeMetadataCompact::some(metadata),
+            // 完整重扫沿用首次全量扫描的懒加载语义：文件元数据未抓取是
+            // “未请求”（none），而不是“读取失败”（unaccessible），否则后续
+            // 展开搜索结果时不会按需补抓元数据。
+            None if missing_metadata_is_unfetched => SlabNodeMetadataCompact::none(),
             // This function should only be called with Node fetched with metadata
             None => SlabNodeMetadataCompact::unaccessible(),
         };
@@ -1036,7 +1094,13 @@ impl SearchCache {
         self.file_nodes[index].children = node
             .children
             .iter()
-            .map(|node| self.create_node_slab_update_name_index_and_name_pool(Some(index), node))
+            .map(|node| {
+                self.create_node_slab_update_name_index_and_name_pool(
+                    Some(index),
+                    node,
+                    missing_metadata_is_unfetched,
+                )
+            })
             .collect::<ThinVec<_>>();
         index
     }

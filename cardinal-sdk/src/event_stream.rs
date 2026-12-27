@@ -12,12 +12,13 @@ use objc2_core_services::{
     kFSEventStreamCreateFlagWatchRoot,
 };
 use std::{
+    collections::HashMap,
     ffi::c_void,
     ops::{Deref, DerefMut},
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr::NonNull,
     slice,
-    sync::LazyLock,
+    sync::{Arc, LazyLock, Mutex},
 };
 
 type EventsCallback = Box<dyn FnMut(Vec<FsEvent>) + Send>;
@@ -135,9 +136,109 @@ impl Drop for EventStreamWithQueue {
     }
 }
 
+struct WatcherControl {
+    sender: Sender<Vec<FsEvent>>,
+    ignore_matcher: IgnoreMatcher,
+    latency: CFTimeInterval,
+    streams: Mutex<HashMap<PathBuf, Sender<()>>>,
+    active: bool,
+}
+
+impl WatcherControl {
+    /// 只把事件交给最深匹配的监听流，避免父目录流与子挂载卷流重复投递。
+    /// HistoryDone 例外：每个流都会发送自己的 HistoryDone。
+    fn should_forward(&self, own_path: &Path, event: &FsEvent) -> bool {
+        if event.flag.contains(EventFlag::HistoryDone) {
+            return true;
+        }
+        if self.ignore_matcher.is_ignored(&event.path) {
+            return false;
+        }
+        let streams = match self.streams.lock() {
+            Ok(streams) => streams,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        streams
+            .keys()
+            .filter(|path| event.path.starts_with(path))
+            .max_by_key(|path| path.as_os_str().len())
+            .is_some_and(|owner| owner.as_path() == own_path)
+    }
+
+    fn start_stream(self: &Arc<Self>, path: PathBuf, since_event_id: u64) -> dev_t {
+        if !self.active {
+            return 0;
+        }
+        let (cancel_tx, cancel_rx) = bounded::<()>(1);
+        {
+            let mut streams = match self.streams.lock() {
+                Ok(streams) => streams,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if streams.contains_key(&path) {
+                return 0;
+            }
+            // 先登记路径再启动流：回调首次触发时就能完成最深路径判定。
+            streams.insert(path.clone(), cancel_tx);
+        }
+        let path_string = path.to_string_lossy().into_owned();
+        let callback_control = Arc::clone(self);
+        let callback_path = path.clone();
+        let stream = EventStream::new(
+            &[&path_string],
+            since_event_id,
+            self.latency,
+            Box::new(move |events| {
+                let events: Vec<FsEvent> = events
+                    .into_iter()
+                    .filter(|event| callback_control.should_forward(&callback_path, event))
+                    .collect();
+                if !events.is_empty() {
+                    let _ = callback_control.sender.send(events);
+                }
+            }),
+        );
+        let dev = stream.dev();
+        let spawn_result = std::thread::Builder::new()
+            .name("cardinal-sdk-event-watcher".to_string())
+            .spawn(move || {
+                let _stream_and_queue = stream.spawn().expect("failed to spawn event stream");
+                let _ = cancel_rx.recv();
+            });
+        if let Err(error) = spawn_result {
+            let mut streams = match self.streams.lock() {
+                Ok(streams) => streams,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            streams.remove(&path);
+            panic!("failed to spawn event watcher thread: {error}");
+        }
+        dev
+    }
+
+    fn remove_stream(&self, path: &Path) -> bool {
+        let mut streams = match self.streams.lock() {
+            Ok(streams) => streams,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        streams.remove(path).is_some()
+    }
+}
+
 pub struct EventWatcher {
     receiver: Receiver<Vec<FsEvent>>,
-    _cancellation_token: Sender<()>,
+    control: Arc<WatcherControl>,
+}
+
+impl Drop for EventWatcher {
+    fn drop(&mut self) {
+        let mut streams = match self.control.streams.lock() {
+            Ok(streams) => streams,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        // 丢弃各流的取消信号，事件线程会退出并释放 stream。
+        streams.clear();
+    }
 }
 
 impl Deref for EventWatcher {
@@ -159,10 +260,15 @@ impl EventWatcher {
         #[allow(clippy::type_complexity)]
         static BLACK_HOLE1: LazyLock<(Sender<Vec<FsEvent>>, Receiver<Vec<FsEvent>>)> =
             LazyLock::new(unbounded);
-        static BLACK_HOLE2: LazyLock<(Sender<()>, Receiver<()>)> = LazyLock::new(|| bounded(1));
         Self {
             receiver: BLACK_HOLE1.1.clone(),
-            _cancellation_token: BLACK_HOLE2.0.clone(),
+            control: Arc::new(WatcherControl {
+                sender: BLACK_HOLE1.0.clone(),
+                ignore_matcher: IgnoreMatcher::new(&[]),
+                latency: 0.0,
+                streams: Mutex::new(HashMap::new()),
+                active: false,
+            }),
         }
     }
 
@@ -172,38 +278,66 @@ impl EventWatcher {
         latency: f64,
         ignore_paths: Box<[PathBuf]>,
     ) -> (dev_t, EventWatcher) {
-        let (_cancellation_token, cancellation_token_rx) = bounded::<()>(1);
         let (sender, receiver) = unbounded();
-        let ignore_matcher = IgnoreMatcher::new(&ignore_paths);
-        let stream = EventStream::new(
-            &[&path],
-            since_event_id,
+        let control = Arc::new(WatcherControl {
+            sender,
+            ignore_matcher: IgnoreMatcher::new(&ignore_paths),
             latency,
-            Box::new(move |events| {
-                let events = filter_ignored_events(events, &ignore_matcher);
-                if !events.is_empty() {
-                    let _ = sender.send(events);
-                }
-            }),
-        );
-        let dev = stream.dev();
-        std::thread::Builder::new()
-            .name("cardinal-sdk-event-watcher".to_string())
-            .spawn(move || {
-                let _stream_and_queue = stream.spawn().expect("failed to spawn event stream");
-                let _ = cancellation_token_rx.recv();
-            })
-            .unwrap();
-        (
-            dev,
-            EventWatcher {
-                receiver,
-                _cancellation_token,
-            },
-        )
+            streams: Mutex::new(HashMap::new()),
+            active: true,
+        });
+        let dev = control.start_stream(PathBuf::from(&path), since_event_id);
+        (dev, EventWatcher { receiver, control })
+    }
+
+    /// 同时监听多个路径（通常是一个监控根和它下面的挂载卷）。
+    /// 每个路径独立创建 EventStream，事件按最深匹配路径去重后合并到同一个接收端。
+    pub fn spawn_streams(
+        paths: &[(String, u64)],
+        latency: f64,
+        ignore_paths: Box<[PathBuf]>,
+    ) -> EventWatcher {
+        let (sender, receiver) = unbounded();
+        let control = Arc::new(WatcherControl {
+            sender,
+            ignore_matcher: IgnoreMatcher::new(&ignore_paths),
+            latency,
+            streams: Mutex::new(HashMap::new()),
+            active: true,
+        });
+        for (path, since_event_id) in paths {
+            control.start_stream(PathBuf::from(path), *since_event_id);
+        }
+        EventWatcher { receiver, control }
+    }
+
+    /// 动态增加一个监听路径（例如运行中挂载了新卷）。
+    /// 返回是否真的新增了流；已监听的路径不会重复创建。
+    pub fn add_watch_path(&self, path: String, since_event_id: u64) -> bool {
+        if !self.control.active {
+            return false;
+        }
+        let path_buf = PathBuf::from(&path);
+        {
+            let streams = match self.control.streams.lock() {
+                Ok(streams) => streams,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if streams.contains_key(&path_buf) {
+                return false;
+            }
+        }
+        self.control.start_stream(path_buf, since_event_id);
+        true
+    }
+
+    /// 停止监听某个路径（例如运行中卸载了卷）。
+    pub fn remove_watch_path(&self, path: &str) -> bool {
+        self.control.remove_stream(Path::new(path))
     }
 }
 
+#[cfg(test)]
 fn filter_ignored_events(events: Vec<FsEvent>, ignore_matcher: &IgnoreMatcher) -> Vec<FsEvent> {
     events
         .into_iter()
@@ -348,6 +482,56 @@ mod tests {
             observed_change,
             "respawned watcher failed to deliver file change event"
         );
+    }
+
+    #[test]
+    fn dynamically_added_watch_path_delivers_events() {
+        let temp_dir = tempdir().expect("failed to create tempdir");
+        let root = temp_dir.path().canonicalize().expect("canonicalize");
+        let dir_a = root.join("a");
+        let dir_b = root.join("b");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+
+        let (_dev, watcher) = EventWatcher::spawn(
+            dir_a.to_str().unwrap().to_string(),
+            current_event_id(),
+            0.05,
+            Vec::new().into_boxed_slice(),
+        );
+        let dir_b_string = dir_b.to_str().unwrap().to_string();
+        assert!(watcher.add_watch_path(dir_b_string.clone(), current_event_id()));
+        assert!(
+            !watcher.add_watch_path(dir_b_string.clone(), current_event_id()),
+            "same path must not create duplicate stream"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+
+        let file_a = dir_a.join("a.txt");
+        let file_b = dir_b.join("b.txt");
+        std::fs::write(&file_a, "a").unwrap();
+        std::fs::write(&file_b, "b").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (mut saw_a, mut saw_b) = (false, false);
+        while Instant::now() < deadline && !(saw_a && saw_b) {
+            match watcher.recv_timeout(Duration::from_millis(200)) {
+                Ok(batch) => {
+                    for event in batch {
+                        if event.path == file_a {
+                            saw_a = true;
+                        }
+                        if event.path == file_b {
+                            saw_b = true;
+                        }
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(saw_a, "first watched path should deliver events");
+        assert!(saw_b, "dynamically added path should deliver events");
     }
 
     #[test]
