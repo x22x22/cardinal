@@ -1,6 +1,7 @@
 use crate::{
     commands::{NodeInfoRequest, SearchJob, WatchConfigUpdate},
     lifecycle::{APP_QUIT, AppLifecycleState, load_app_state, update_app_state},
+    multi_cache::{GlobalIndex, MultiCache},
     search_activity,
     window_controls::is_main_window_foreground,
 };
@@ -11,7 +12,6 @@ use crossbeam_channel::{Receiver, Sender};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use rayon::spawn;
-use crate::multi_cache::{GlobalIndex, MultiCache};
 use search_cache::{HandleFSEError, SearchOptions, SearchResultNode, WalkData};
 use search_cancel::CancellationToken;
 use serde::Serialize;
@@ -109,7 +109,8 @@ fn handle_watch_config_update(
         scan_cancellation_token,
     } = update;
 
-    let next_watch_roots = crate::commands::normalize_watch_roots(&watch_roots, Some(&next_watch_root));
+    let next_watch_roots =
+        crate::commands::normalize_watch_roots(&watch_roots, Some(&next_watch_root));
     let next_watch_paths: Vec<PathBuf> = next_watch_roots.iter().map(PathBuf::from).collect();
     if next_watch_paths.is_empty() {
         warn!("监控路径归一化后为空，忽略本次配置更新");
@@ -164,13 +165,7 @@ fn handle_watch_config_update(
         EventWatcher::noop()
     } else {
         update_app_state(app_handle, AppLifecycleState::Updating);
-        EventWatcher::spawn(
-            watch_root.to_string(),
-            cache.last_event_id(),
-            fse_latency_secs,
-            cache.ignore_paths(),
-        )
-        .1
+        crate::mounts::spawn_watch_watcher(cache, fse_latency_secs)
     };
 }
 
@@ -276,8 +271,15 @@ fn handle_event_watcher_events(
     events: Vec<FsEvent>,
     history_ready: &mut bool,
     processed_events: &mut usize,
-) {
+) -> Vec<PathBuf> {
     *processed_events += events.len();
+    let mount_event_paths: Vec<PathBuf> = events
+        .iter()
+        .filter(|event| {
+            event.flag.contains(EventFlag::Mount) || event.flag.contains(EventFlag::Unmount)
+        })
+        .map(|event| event.path.clone())
+        .collect();
 
     emit_status_bar_update(
         app_handle,
@@ -315,6 +317,7 @@ fn handle_event_watcher_events(
     if *history_ready && !snapshots.is_empty() {
         forward_new_events(app_handle, &snapshots);
     }
+    mount_event_paths
 }
 
 fn handle_icon_viewport_update(
@@ -390,6 +393,9 @@ pub fn run_background_event_loop(
     let mut hide_flush_remaining_ticks: u8 = 0;
     // Hide flush is polled on a 10s ticker; idle flush shares the same tick.
     let flush_ticker = crossbeam_channel::tick(Duration::from_secs(10));
+    // 挂载/卸载通常有 FSEvents 事件；这个低频轮询只兜底漏事件，同时在卷
+    // 被静默替换时补上监听流与索引。
+    let mount_ticker = crossbeam_channel::tick(Duration::from_secs(10));
 
     loop {
         crossbeam_channel::select! {
@@ -416,6 +422,9 @@ pub fn run_background_event_loop(
                     &db_path,
                     &mut hide_flush_remaining_ticks,
                 );
+            }
+            recv(mount_ticker) -> _ => {
+                crate::mounts::reconcile_mounts_runtime(&mut cache, &event_watcher, &[]);
             }
             recv(search_rx) -> job => {
                 let job = job.expect("Search channel closed");
@@ -468,20 +477,29 @@ pub fn run_background_event_loop(
                 // 先处理已经排队的搜索：事件批可能很长，搜索不能排到它后面。
                 yield_to_pending_searches(&mut cache, &search_rx);
                 let mut remaining = events.into_iter();
+                let mut mount_event_paths = Vec::new();
                 loop {
                     // FsEvent 未实现 Clone：按块 drain 而不是切片复制。
                     let chunk: Vec<FsEvent> = remaining.by_ref().take(EVENT_BATCH_CHUNK).collect();
                     if chunk.is_empty() {
                         break;
                     }
-                    handle_event_watcher_events(
+                    let chunk_mount_paths = handle_event_watcher_events(
                         app_handle,
                         &mut cache,
                         chunk,
                         &mut history_ready,
                         &mut processed_events,
                     );
+                    mount_event_paths.extend(chunk_mount_paths);
                     yield_to_pending_searches(&mut cache, &search_rx);
+                }
+                if !mount_event_paths.is_empty() {
+                    crate::mounts::reconcile_mounts_runtime(
+                        &mut cache,
+                        &event_watcher,
+                        &mount_event_paths,
+                    );
                 }
                 info!(
                     events = total_events,
@@ -541,7 +559,10 @@ pub(crate) fn build_search_cache(
         });
     }
 
-    Some(MultiCache::new(slots))
+    let mut cache = MultiCache::new(slots);
+    // 全量构建已经遍历了当前挂载卷内容，可以直接记为已同步。
+    crate::mounts::record_current_mount_state(&mut cache);
+    Some(cache)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -587,19 +608,15 @@ fn perform_rescan(
         EventWatcher::noop()
     } else {
         update_app_state(app_handle, AppLifecycleState::Updating);
+        // 全量重扫覆盖了当前所有挂载卷。
+        crate::mounts::record_current_mount_state(cache);
         info!(
             elapsed_ms = rescan_started.elapsed().as_millis() as u64,
             nodes_before,
             nodes_after = cache.get_total_files(),
             "全量重扫完成"
         );
-        EventWatcher::spawn(
-            watch_root.to_string(),
-            cache.last_event_id(),
-            fse_latency_secs,
-            cache.ignore_paths(),
-        )
-        .1
+        crate::mounts::spawn_watch_watcher(cache, fse_latency_secs)
     };
 }
 

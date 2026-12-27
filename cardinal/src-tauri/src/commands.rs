@@ -1,6 +1,7 @@
 use crate::{
     DEFAULT_SYSTEM_IGNORE_PATH, LOGIC_START, LogicStartConfig,
     lifecycle::load_app_state,
+    multi_cache::{GlobalIndex, MultiOutcome},
     quicklook::{
         QuickLookItemInput, close_preview_panel, toggle_preview_panel, update_preview_panel,
     },
@@ -23,7 +24,6 @@ use objc2::{
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSString, NSURL};
 use parking_lot::Mutex;
-use crate::multi_cache::{GlobalIndex, MultiOutcome};
 use search_cache::{SearchOptions, SearchResultNode, SlabNodeMetadata};
 use search_cancel::CancellationToken;
 use serde::{Deserialize, Serialize};

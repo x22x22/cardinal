@@ -1,5 +1,5 @@
-use fswalk::NodeFileType;
 use crate::multi_cache::GlobalIndex;
+use fswalk::NodeFileType;
 use search_cache::{SearchResultNode, SlabNodeMetadataCompact};
 use serde::Deserialize;
 use std::{cmp::Ordering as StdOrdering, path::Path};
@@ -135,7 +135,13 @@ mod tests {
             metadata,
         };
 
-        SortEntry::new(GlobalIndex { cache_id: 0, slab: SlabIndex::new(slab_index) }, node)
+        SortEntry::new(
+            GlobalIndex {
+                cache_id: 0,
+                slab: SlabIndex::new(slab_index),
+            },
+            node,
+        )
     }
 
     fn metadata_with_type(r#type: NodeFileType, size: u64) -> SlabNodeMetadataCompact {
@@ -168,7 +174,10 @@ mod tests {
         ];
 
         sort_entries(&mut entries, &sort_state);
-        let order: Vec<usize> = entries.iter().map(|entry| entry.slab_index.slab.get()).collect();
+        let order: Vec<usize> = entries
+            .iter()
+            .map(|entry| entry.slab_index.slab.get())
+            .collect();
 
         assert_eq!(
             order,
@@ -190,7 +199,10 @@ mod tests {
         ];
 
         sort_entries(&mut entries, &sort_state);
-        let order: Vec<usize> = entries.iter().map(|entry| entry.slab_index.slab.get()).collect();
+        let order: Vec<usize> = entries
+            .iter()
+            .map(|entry| entry.slab_index.slab.get())
+            .collect();
 
         assert_eq!(
             order,

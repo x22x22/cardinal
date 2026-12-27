@@ -2,6 +2,7 @@ mod background;
 mod commands;
 mod lifecycle;
 mod logging;
+mod mounts;
 mod multi_cache;
 use multi_cache::{GlobalIndex, MultiCache};
 mod quicklook;
@@ -16,15 +17,12 @@ use background::{
 };
 use cardinal_sdk::EventWatcher;
 use commands::{
-    normalize_watch_roots,
     NodeInfoRequest, SearchJob, SearchState, WatchConfigUpdate, activate_main_window,
     close_quicklook, copy_files_to_clipboard, copy_paths_to_clipboard, get_app_status,
-    get_nodes_info, get_sorted_view,
-    hide_main_window, normalize_watch_config, open_in_finder, open_or_reveal_path, open_path,
-    search,
-    set_hide_dock_icon_when_minimized, set_tray_activation_policy, set_watch_config,
-    start_logic, toggle_main_window,
-    toggle_quicklook, trigger_rescan, update_icon_viewport, update_quicklook,
+    get_nodes_info, get_sorted_view, hide_main_window, normalize_watch_config,
+    normalize_watch_roots, open_in_finder, open_or_reveal_path, open_path, search,
+    set_hide_dock_icon_when_minimized, set_tray_activation_policy, set_watch_config, start_logic,
+    toggle_main_window, toggle_quicklook, trigger_rescan, update_icon_viewport, update_quicklook,
 };
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
 use lifecycle::{
@@ -273,13 +271,16 @@ fn run_logic_thread(
         &channels.search_rx,
     );
     let mut cache = match loaded {
-        Ok(cached) => {
+        Ok(mut cached) => {
             info!(
                 elapsed_ms = load_started.elapsed().as_millis() as u64,
                 nodes = cached.get_total_files(),
                 "已加载持久化索引"
             );
             emit_status_bar_update(app_handle, cached.get_total_files(), 0, 0);
+            // 旧索引可能是在挂载卷尚未挂载/卷内容已变化时保存的；与上次
+            // 落盘的挂载状态对账，只完整重扫新增、替换或消失的挂载卷。
+            crate::mounts::reconcile_mounts_on_startup(&mut cached, db_path);
             cached
         }
         Err(e) => {
@@ -320,13 +321,7 @@ fn run_logic_thread(
         EventWatcher::noop()
     } else {
         update_app_state(app_handle, AppLifecycleState::Updating);
-        EventWatcher::spawn(
-            watch_root.to_string(),
-            cache.last_event_id(),
-            FSE_LATENCY_SECS,
-            cache.ignore_paths(),
-        )
-        .1
+        crate::mounts::spawn_watch_watcher(&mut cache, FSE_LATENCY_SECS)
     };
 
     info!("Started background processing thread");
@@ -420,8 +415,9 @@ fn load_multi_cache(
         } else {
             MultiCache::db_path_for(&dir, root)
         };
-        let cache = SearchCache::try_read_persistent_cache(root, &db, &ignore_paths.to_vec(), &APP_QUIT)
-            .map_err(|error| format!("{error:?}"))?;
+        let cache =
+            SearchCache::try_read_persistent_cache(root, &db, &ignore_paths.to_vec(), &APP_QUIT)
+                .map_err(|error| format!("{error:?}"))?;
         info!(
             root = %root.display(),
             nodes = cache.get_total_files(),
@@ -474,7 +470,8 @@ fn build_search_cache_while_serving_searches(
     let spawned = std::thread::Builder::new()
         .name("cardinal-cache-walk".to_string())
         .spawn(move || {
-            let cache = build_search_cache(&handle, &roots, &ignores, CancellationToken::new_scan());
+            let cache =
+                build_search_cache(&handle, &roots, &ignores, CancellationToken::new_scan());
             let _ = done_tx.send(cache);
         });
     if let Err(error) = spawned {
